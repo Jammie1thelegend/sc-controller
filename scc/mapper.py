@@ -625,7 +625,7 @@ class Mapper:
 		if self.controller:
 			left, right = self.feedbacks
 			if (
-				self.controller.get_type() in ("ds4", "ds4evdev", "ds5evdev")
+				self.controller.get_type() in ("ds4", "ds4evdev", "ds5evdev", "evdevdrv")
 				and left
 				and right
 				and left.data[1:] == right.data[1:]

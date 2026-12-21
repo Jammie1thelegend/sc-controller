@@ -14,7 +14,7 @@ import re
 import sys
 from typing import TYPE_CHECKING, NamedTuple
 
-from scc.constants import STICK_PAD_MAX, STICK_PAD_MIN, TRIGGER_MAX, TRIGGER_MIN, ControllerFlags, SCButtons
+from scc.constants import STICK_PAD_MAX, STICK_PAD_MIN, TRIGGER_MAX, TRIGGER_MIN, ControllerFlags, HapticPos, SCButtons
 from scc.controller import Controller
 from scc.device_config import load_device_config
 from scc.paths import get_config_path
@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
 	from scc.mapper import Mapper
 	from scc.sccdaemon import SCCDaemon
+
+from evdev import ff
 
 log = logging.getLogger("evdev")
 
@@ -114,6 +116,7 @@ class EvdevController(Controller):
 		self.config = config
 		self.daemon: SCCDaemon = daemon
 		self.poller = None
+		self._feedback_effect_id: int | None = None
 		if daemon:
 			self.poller = daemon.get_poller()
 			self.poller.register(self.device.fd, self.poller.POLLIN, self.input)
@@ -354,8 +357,46 @@ class EvdevController(Controller):
 		"""Returns True if gyroscope input is currently enabled"""
 		return False
 
+	def _stop_feedback(self) -> None:
+		if self._feedback_effect_id is None:
+			return
+		try:
+			self.device.write(self.ECODES.EV_FF, self._feedback_effect_id, 0)
+			self.device.erase_effect(self._feedback_effect_id)
+		except OSError as error:
+			log.debug("Failed to stop generic evdev controller rumble effect: %s", error)
+		finally:
+			self._feedback_effect_id = None
+
 	def feedback(self, data) -> None:
-		"""TODO: It would be nice to have feedback..."""
+		position, amplitude, period, count = data.data
+		self._stop_feedback()
+		if amplitude == 0 or count == 0:
+			return
+
+		magnitude = min(amplitude * 2, 0xFFFF)
+		strong_magnitude = magnitude if position in (HapticPos.LEFT, HapticPos.BOTH) else 0
+		weak_magnitude = magnitude if position in (HapticPos.RIGHT, HapticPos.BOTH) else 0
+		duration = max(min(round(float(period) * count / 0x10000 * 1000), 0xFFFF), 20)
+		effect = ff.Effect(
+			self.ECODES.FF_RUMBLE,
+			-1,
+			0,
+			ff.Trigger(0, 0),
+			ff.Replay(duration, 0),
+			ff.EffectType(
+				ff_rumble_effect=ff.Rumble(
+					strong_magnitude=strong_magnitude,
+					weak_magnitude=weak_magnitude,
+				),
+			),
+		)
+		try:
+			self._feedback_effect_id = self.device.upload_effect(effect)
+			self.device.write(self.ECODES.EV_FF, self._feedback_effect_id, 1)
+		except OSError as error:
+			self._feedback_effect_id = None
+			log.warning("Failed to play generic evdev controller rumble effect: %s", error)
 
 
 def parse_axis(axis: dict[str, str | int]) -> AxisCalibrationData:
